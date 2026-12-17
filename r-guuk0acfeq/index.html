@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+<meta name="referrer" content="no-referrer">
+<title>ログイン</title>
+<style>
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #F7F5EF; color: #1E2328;
+  font-family: "Hiragino Sans", "Noto Sans JP", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif; }
+.box { width: min(92vw, 360px); background: #fff; border: 1px solid #E2DED3; border-radius: 14px; padding: 24px 22px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+p { font-size: 13.5px; color: #5A6470; margin: 0 0 16px; line-height: 1.6; }
+input { width: 100%; box-sizing: border-box; font-size: 17px; padding: 12px; border: 1px solid #C9C4B8; border-radius: 10px; margin-bottom: 12px; }
+button { width: 100%; font-size: 17px; padding: 12px; border: 0; border-radius: 10px; background: #1F5C4A; color: #fff; font-family: inherit; cursor: pointer; }
+button.sub { background: #fff; color: #1F5C4A; border: 1px solid #1F5C4A; margin-top: 10px; }
+button:disabled { opacity: .6; }
+#msg { min-height: 1.4em; font-size: 14px; color: #9B2C1F; margin: 10px 0 0; }
+label { font-size: 13.5px; color: #5A6470; display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+label input { width: auto; margin: 0; }
+</style></head>
+<body>
+<div class="box">
+  <h1>研究資料</h1>
+  <p id="lead">関係者用のページです。パスワードを入れてください。</p>
+  <form id="f" autocomplete="on">
+    <input type="text" value="jssa" autocomplete="username" hidden>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="パスワード" required>
+    <button id="go" type="submit">開く</button>
+  </form>
+  <div id="inapp" hidden>
+    <button id="open" type="button">開く</button>
+    <button id="out" class="sub" type="button">この端末からログアウト</button>
+  </div>
+  <div id="msg"></div>
+</div>
+<script id="kw" type="application/json">{"salt": "XXGB3BsJrYNMTZfetPM15Q==", "iter": 600000, "iv": "F9ELefsigivjxb41", "ct": "3LkIqGC3oN8kBsRWuaBAsN2OHCQw+LQTwayY4gldfieD3AsqCqFyOGXXZT9lBNqA", "kid": "18657e5424199a53", "v": "20261217215123"}</script>
+<script>
+(async function () {
+  "use strict";
+  const KW = JSON.parse(document.getElementById("kw").textContent);
+  let login = null;     // 準備ができるまでは、ボタンを押しても何もしない（フォームをふつうに送らない）
+  document.getElementById("f").addEventListener("submit", e => { e.preventDefault(); if (login) login(); });
+  const $ = id => document.getElementById(id), msg = t => { $("msg").textContent = t; };
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const next = () => { const n = new URLSearchParams(location.search).get("next") || ""; return "app/" + (/^[\w\-./%]*$/.test(n) && !n.includes("..") ? n : ""); };
+  if (!window.isSecureContext || !("serviceWorker" in navigator) || !window.indexedDB || !(window.crypto && crypto.subtle)) {
+    msg("このブラウザでは開けません（https の新しいブラウザで開いてください）。"); $("go").disabled = true; return;
+  }
+  const db = () => new Promise((ok, ng) => { const r = indexedDB.open("jssa-web", 1); r.onupgradeneeded = () => r.result.createObjectStore("k"); r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); });
+  const put = async v => { const d = await db(); await new Promise((ok, ng) => { const tx = d.transaction("k", "readwrite"); v == null ? tx.objectStore("k").delete("key") : tx.objectStore("k").put(v, "key"); tx.oncomplete = ok; tx.onerror = () => ng(tx.error); }); };
+  const get = async () => { const d = await db(); return new Promise(ok => { const g = d.transaction("k").objectStore("k").get("key"); g.onsuccess = () => ok(g.result || null); g.onerror = () => ok(null); }); };
+  const reg = await navigator.serviceWorker.register("sw.js", { scope: "app/" });
+  reg.update().catch(() => { });
+  // このページは app/ の外なので serviceWorker.ready は使えない。働きはじめる（activated）まで待つ
+  const active = () => new Promise(ok => {
+    if (reg.active && !reg.installing && !reg.waiting) return ok(reg.active);
+    const w = reg.installing || reg.waiting;
+    if (!w) return ok(reg.active);
+    w.addEventListener("statechange", () => { if (w.state === "activated") ok(w); });
+    setTimeout(() => ok(reg.active || w), 8000);
+  });
+  const ready = async () => { const w = await active(); if (w) w.postMessage("reset"); };
+  // すでにこの端末でログインしていれば、開くボタンだけを出す
+  const cur = await get();
+  if (cur && cur.kid === KW.kid) { $("f").hidden = true; $("inapp").hidden = false; $("lead").textContent = "この端末ではログインしています。"; }
+  else if (cur) await put(null);   // 鍵を作り直した後の古いログイン
+  $("open").onclick = async () => { await active(); location.href = next(); };
+  $("out").onclick = async () => { await put(null); await ready(); location.replace(location.pathname); };
+  login = async () => {
+    $("go").disabled = true; msg("確かめています…");
+    try {
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode($("pw").value.normalize("NFKC")), "PBKDF2", false, ["deriveKey"]);
+      const wk = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(KW.salt), iterations: KW.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+      const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(KW.iv) }, wk, b64(KW.ct));
+      const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);   // 取り出せない形で、この端末にだけ保存
+      await put({ key, kid: KW.kid, v: KW.v });
+      await ready();
+      msg(""); location.href = next();
+    } catch (err) {
+      msg("パスワードがちがいます。"); $("go").disabled = false;
+    }
+  };
+})();
+</script>
+</body></html>
