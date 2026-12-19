@@ -5,6 +5,7 @@
 // 研究資料の app/ の下を、Service Worker を通らずに開いたとき（強い読み直しなど）は、そのログインのページへ戻す。
 (function () {
   var p = location.pathname, i = p.indexOf("/app/");
-  if (i >= 0) location.replace(p.slice(0, i + 1) + "?next=" + encodeURIComponent(p.slice(i + 5)));
+  // why=nosw: Service Worker が受け取らなかった（登録が消えた・効いていない）。try=1 は、登録し直して 1 回試した後
+  if (i >= 0) location.replace(p.slice(0, i + 1) + "?next=" + encodeURIComponent(p.slice(i + 5)) + "&why=nosw" + (/[?&]try=1/.test(location.search) ? "&try=1" : ""));
 })();
 </script></body></html>

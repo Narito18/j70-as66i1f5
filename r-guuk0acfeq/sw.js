@@ -1,12 +1,14 @@
 /* JSSA 研究資料（Web 版）の Service Worker（2026-12-17）。
    app/ の下へのアクセスを受け取り、暗号化したファイル（c/*.bin）を取ってきて、この端末の中で復号して返す。
-   鍵は、ログインのときにパスワードから取り出して IndexedDB に入れた CryptoKey（取り出せない形）。サーバーへは送らない。
+   鍵は、ログインのときにパスワードから取り出して IndexedDB に入れた 32 バイト（サーバーへは送らない）。
+   2026-12-19: iPhone の Safari では、IndexedDB に入れた CryptoKey を Service Worker から読めないことがあるため、鍵のバイト列で持つ形に変えた。
+   開けないときは、ログインのページへ戻す。そのとき、理由（why）を付ける（ログインのページが、入れ直し・登録し直しを選ぶ）。
    ファイルは 256 KiB ごとに AES-256-GCM で暗号化してある。動画・音は、要る所（Range）だけを取ってきて復号する。 */
 "use strict";
 const BASE = new URL("./", self.location).pathname;   // 例 /t70-xxxx/
 const SCOPE = BASE + "app/";
 const CH = 262144, TAG = 16;
-let ST = null, STP = null;
+let ST = null, STP = null, WHY = "";
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
@@ -19,12 +21,12 @@ function idbGet() {
   return new Promise((ok) => {
     const r = indexedDB.open("jssa-web", 1);
     r.onupgradeneeded = () => r.result.createObjectStore("k");
-    r.onerror = () => ok(null);
+    r.onerror = () => ok({ err: "idb" });
     r.onsuccess = () => {
       try {
         const tx = r.result.transaction("k", "readonly"), g = tx.objectStore("k").get("key");
-        g.onsuccess = () => ok(g.result || null); g.onerror = () => ok(null);
-      } catch (e) { ok(null); }
+        g.onsuccess = () => ok({ rec: g.result || null }); g.onerror = () => ok({ err: "idb" });
+      } catch (e) { ok({ err: "idb" }); }
     };
   });
 }
@@ -33,18 +35,27 @@ const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 async function state() {
   if (ST) return ST;
   if (!STP) STP = (async () => {
-    const rec = await idbGet();
-    if (!rec || !rec.key) return null;
-    const r = await fetch(BASE + "m.bin?v=" + encodeURIComponent(rec.v || ""), { cache: "no-cache" });
-    if (!r.ok) return null;
-    const buf = new Uint8Array(await r.arrayBuffer());
+    const g = await idbGet();
+    if (g.err) { WHY = g.err; return null; }
+    const rec = g.rec;
+    if (!rec || !(rec.raw || rec.key)) { WHY = "nokey"; return null; }
+    let key;
+    try { key = rec.raw ? await crypto.subtle.importKey("raw", rec.raw, "AES-GCM", false, ["decrypt"]) : rec.key; }
+    catch (e) { WHY = "dec"; return null; }
+    let buf;
+    try {
+      const r = await fetch(BASE + "m.bin?v=" + encodeURIComponent(rec.v || ""), { cache: "no-cache" });
+      if (!r.ok) { WHY = "man"; return null; }
+      buf = new Uint8Array(await r.arrayBuffer());
+    } catch (e) { WHY = "man"; return null; }        // 電波が悪いなど
     let man;
     try {
-      const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, rec.key, buf.slice(12));
+      const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, key, buf.slice(12));
       man = JSON.parse(new TextDecoder().decode(pt));
-    } catch (e) { return null; }       // 鍵が古い（鍵を作り直した）など
+    } catch (e) { WHY = "dec"; return null; }       // 鍵が古い（鍵を作り直した）・読めない鍵など
     for (const k in man.files) man.files[k].np = b64(man.files[k].np);
-    ST = { key: rec.key, man };
+    WHY = "";
+    ST = { key, man };
     return ST;
   })().finally(() => { STP = null; });
   return STP;
@@ -98,9 +109,12 @@ self.addEventListener("fetch", e => {
 
 async function handle(req, u) {
   let st;
-  try { st = await state(); } catch (e) { st = null; }
+  try { st = await state(); } catch (e) { st = null; WHY = WHY || "dec"; }
   if (!st) {
-    if (req.mode === "navigate") return Response.redirect(BASE + "?next=" + encodeURIComponent(u.pathname.slice(SCOPE.length)), 302);
+    if (req.mode === "navigate") {
+      const t = u.searchParams.get("try") ? "&try=1" : "";
+      return Response.redirect(BASE + "?next=" + encodeURIComponent(u.pathname.slice(SCOPE.length)) + "&why=" + (WHY || "nokey") + t, 302);
+    }
     return new Response("ログインしてください", { status: 401 });
   }
   let p = decodeURIComponent(u.pathname.slice(SCOPE.length));

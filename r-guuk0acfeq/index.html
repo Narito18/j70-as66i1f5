@@ -33,7 +33,7 @@ label input { width: auto; margin: 0; }
   </div>
   <div id="msg"></div>
 </div>
-<script id="kw" type="application/json">{"salt": "XXGB3BsJrYNMTZfetPM15Q==", "iter": 600000, "iv": "F9ELefsigivjxb41", "ct": "3LkIqGC3oN8kBsRWuaBAsN2OHCQw+LQTwayY4gldfieD3AsqCqFyOGXXZT9lBNqA", "kid": "18657e5424199a53", "v": "20261217215123"}</script>
+<script id="kw" type="application/json">{"salt": "4iEGv6zpjxnP3/wAjCiovA==", "iter": 600000, "iv": "4lvnK3EhHefWQwSI", "ct": "CB4jd56vA4b3IcEdIPDG9v8qXiJwVYWyTqiFqBHF4YjWr8mKpAzj2ibJ7/tNesoV", "kid": "18657e5424199a53", "v": "20261219114019"}</script>
 <script>
 (async function () {
   "use strict";
@@ -42,14 +42,18 @@ label input { width: auto; margin: 0; }
   document.getElementById("f").addEventListener("submit", e => { e.preventDefault(); if (login) login(); });
   const $ = id => document.getElementById(id), msg = t => { $("msg").textContent = t; };
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  const next = () => { const n = new URLSearchParams(location.search).get("next") || ""; return "app/" + (/^[\w\-./%]*$/.test(n) && !n.includes("..") ? n : ""); };
+  const Q = new URLSearchParams(location.search), WHY = Q.get("why") || "", TRIED = Q.get("try") === "1";
+  const next = (t) => { const n = Q.get("next") || ""; return "app/" + (/^[\w\-./%]*$/.test(n) && !n.includes("..") ? n : "") + (t ? "?try=1" : ""); };
+  const clean = () => history.replaceState(null, "", location.pathname);
   if (!window.isSecureContext || !("serviceWorker" in navigator) || !window.indexedDB || !(window.crypto && crypto.subtle)) {
     msg("このブラウザでは開けません（https の新しいブラウザで開いてください）。"); $("go").disabled = true; return;
   }
   const db = () => new Promise((ok, ng) => { const r = indexedDB.open("jssa-web", 1); r.onupgradeneeded = () => r.result.createObjectStore("k"); r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); });
   const put = async v => { const d = await db(); await new Promise((ok, ng) => { const tx = d.transaction("k", "readwrite"); v == null ? tx.objectStore("k").delete("key") : tx.objectStore("k").put(v, "key"); tx.oncomplete = ok; tx.onerror = () => ng(tx.error); }); };
   const get = async () => { const d = await db(); return new Promise(ok => { const g = d.transaction("k").objectStore("k").get("key"); g.onsuccess = () => ok(g.result || null); g.onerror = () => ok(null); }); };
-  const reg = await navigator.serviceWorker.register("sw.js", { scope: "app/" });
+  let reg;
+  try { reg = await navigator.serviceWorker.register("sw.js", { scope: "app/" }); }
+  catch (e) { msg("このブラウザでは開けません。Safari か Chrome で開いてください（LINE などのアプリの中のブラウザでは開けないことがあります）。"); $("go").disabled = true; return; }
   reg.update().catch(() => { });
   // このページは app/ の外なので serviceWorker.ready は使えない。働きはじめる（activated）まで待つ
   const active = () => new Promise(ok => {
@@ -60,11 +64,26 @@ label input { width: auto; margin: 0; }
     setTimeout(() => ok(reg.active || w), 8000);
   });
   const ready = async () => { const w = await active(); if (w) w.postMessage("reset"); };
-  // すでにこの端末でログインしていれば、開くボタンだけを出す
-  const cur = await get();
-  if (cur && cur.kid === KW.kid) { $("f").hidden = true; $("inapp").hidden = false; $("lead").textContent = "この端末ではログインしています。"; }
-  else if (cur) await put(null);   // 鍵を作り直した後の古いログイン
-  $("open").onclick = async () => { await active(); location.href = next(); };
+  const showForm = (t) => { $("f").hidden = false; $("inapp").hidden = true; $("lead").textContent = "関係者用のページです。パスワードを入れてください。"; if (t) msg(t); };
+  // すでにこの端末でログインしていれば、開くボタンだけを出す。
+  // ただし、アプリが開けずに戻ってきたとき（why が付いている）は、理由に合わせて直す（「ログインしています」のまま止まらないように）
+  let cur = null;
+  try { cur = await get(); } catch (e) { cur = null; }
+  if (cur && (cur.kid !== KW.kid || !cur.raw)) { await put(null).catch(() => { }); cur = null; }   // 鍵を作り直した後・前の形（12/17 版）の記録
+  if (WHY === "nosw" && cur && !TRIED) {
+    // Service Worker が働いていなかった: 登録し直して、もう 1 回だけ自動で開く
+    msg("準備しています…");
+    try { await reg.unregister(); } catch (e) { }
+    try { reg = await navigator.serviceWorker.register("sw.js", { scope: "app/" }); } catch (e) { }
+    await ready();
+    location.replace(next(true)); return;
+  }
+  if (WHY === "nosw" && cur) { clean(); $("f").hidden = true; $("inapp").hidden = false; $("lead").textContent = "この端末ではログインしています。";
+    msg("このブラウザでは、うまく開けませんでした。Safari か Chrome で開いてください（LINE などのアプリの中のブラウザでは開けないことがあります）。"); }
+  else if (WHY === "man" && cur) { clean(); $("f").hidden = true; $("inapp").hidden = false; $("lead").textContent = "この端末ではログインしています。"; msg("読みこみに失敗しました。電波のよい所で、もう一度「開く」を押してください。"); }
+  else if (WHY && cur) { await put(null).catch(() => { }); cur = null; clean(); await ready(); showForm("この端末の記録が読めませんでした。もう一度パスワードを入れてください。"); }
+  else if (cur) { $("f").hidden = true; $("inapp").hidden = false; $("lead").textContent = "この端末ではログインしています。"; }
+  $("open").onclick = async () => { msg(""); await ready(); location.href = next(); };
   $("out").onclick = async () => { await put(null); await ready(); location.replace(location.pathname); };
   login = async () => {
     $("go").disabled = true; msg("確かめています…");
@@ -72,8 +91,9 @@ label input { width: auto; margin: 0; }
       const base = await crypto.subtle.importKey("raw", new TextEncoder().encode($("pw").value.normalize("NFKC")), "PBKDF2", false, ["deriveKey"]);
       const wk = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(KW.salt), iterations: KW.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
       const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(KW.iv) }, wk, b64(KW.ct));
-      const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);   // 取り出せない形で、この端末にだけ保存
-      await put({ key, kid: KW.kid, v: KW.v });
+      await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);   // 鍵として使えるかを確かめる
+      // 鍵のバイト列を、この端末にだけ保存する（CryptoKey のまま入れると、iPhone の Safari の Service Worker から読めないことがある）
+      await put({ raw: new Uint8Array(raw), kid: KW.kid, v: KW.v });
       await ready();
       msg(""); location.href = next();
     } catch (err) {
